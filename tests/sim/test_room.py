@@ -63,3 +63,11 @@ def test_judge_scenario_has_claps_drones_and_outside_points():
     assert sum(e["kind"] == "clap" for e in targets) == 5
     assert sum(e["kind"] == "drone" for e in targets) == 5
     assert sum(not e["inside_hull"] for e in targets) == 2
+
+
+def test_judge_occluded_phone_hears_same_sources():
+    # Transparent occluder (gain 1, no echo): the re-render must equal the main render.
+    base = judge_scenario(seed=0, snr_db=80.0)
+    occ = judge_scenario(seed=0, snr_db=80.0, occluded=("p1", 1.0, 0.0, 0.0))
+    a, b = base["p1_pcm"].astype(float), occ["p1_pcm"].astype(float)
+    assert np.max(np.abs(a - b)) < 0.05 * np.max(np.abs(a))

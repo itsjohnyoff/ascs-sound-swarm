@@ -41,6 +41,7 @@ def test_spike_report_on_simulated_session(tmp_path):
     report = analyze(path, clap_points=claps[:2])
     assert all(clap.point is None for clap in report.claps)
     assert "Found 3 transient events for 2 taped claps" in format_report(report)
+    assert any("3 transient events for 2 taped claps" in f for f in report.gate_failures)
 
 
 def clean_phone(**updates):

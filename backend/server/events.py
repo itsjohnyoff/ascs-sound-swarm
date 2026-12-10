@@ -84,8 +84,10 @@ class EventGrouper:
                   ) -> list[PendingEvent]:
         ready, keep = [], []
         for ev in self.pending:
-            ends = [buffered_until(pid) for pid in ev.onsets]
-            passed = all(t is not None and t >= ev.t0 + slack_s for t in ends)
+            ends = {pid: buffered_until(pid) for pid in ev.onsets}
+            # A member that disconnected or lost sync will never catch up: judge the event without it.
+            ev.onsets = {pid: t for pid, t in ev.onsets.items() if ends[pid] is not None}
+            passed = all(ends[pid] >= ev.t0 + slack_s for pid in ev.onsets)
             if passed and len(ev.onsets) >= self.min_phones:
                 ready.append(ev)
             elif not passed:
@@ -360,7 +362,7 @@ class EventLoop:
             return
 
         slices = {pid: s.buffers[pid].get_recent_slice(LIVE_SLICE_S) for pid in synced if pid in s.buffers}
-        room, phones = s.room, dict(synced)
+        room, phones, revision = s.room, dict(synced), s.revision
         floor_rms = {
             pid: float(det._floor)
             for pid, det in s.onset_detectors.items()
@@ -426,7 +428,8 @@ class EventLoop:
 
         for job in jobs:
             event_id, t0, kind, seq, payload_or_result = await asyncio.to_thread(analyze, *job[:5])
-            if s.clock_epoch != self._epoch:  # recalibrated meanwhile: drop stale results
+            # Recalibrated, or a phone left, jumped or moved meanwhile: the inputs are stale.
+            if s.clock_epoch != self._epoch or s.revision != revision:
                 return
             if kind == "sustained":
                 if seq == -1:  # decided sustained, emit seq 0 once 0.75 s is buffered

@@ -49,6 +49,7 @@ class SimEvent:
     kind: str                     # chirp | clap | drone | speech
     duration_s: float | None = None
     gain: float = 1.0
+    seed_id: int | None = None    # stable source-seed id; defaults to list position
 
 
 def _paths(x, y, room: RoomConfig, reflection_gain: float, echo: tuple[float, float] | None):
@@ -88,7 +89,7 @@ def simulate(
 ) -> dict[str, np.ndarray]:
     rng = np.random.default_rng(seed)
     c = speed_of_sound(room.temperature_c)
-    sources = [render(e.kind, np.random.default_rng(seed * 1000 + i), e.duration_s) * e.gain
+    sources = [render(e.kind, np.random.default_rng(seed * 1000 + (i if e.seed_id is None else e.seed_id)), e.duration_s) * e.gain
                for i, e in enumerate(events)]
     arrays: dict[str, np.ndarray] = {}
     truth_phones = {}
@@ -253,6 +254,8 @@ def judge_scenario(*, n_phones: int = 4, snr_db: float = 30.0, reflection_gain: 
     for x, y, kind in JUDGE_POINTS:
         events.append(SimEvent(t, x, y, kind, duration_s=0.9 if kind == "drone" else None))
         t += event_gap_s
+    for i, e in enumerate(events):
+        e.seed_id = i  # the occluded re-render below must hear the same clap/drone
     rec = simulate(room, phones, events, t + 1.0, reflection_gain=reflection_gain, seed=seed, notes="judge_scenario")
     if occluded is None:
         return rec

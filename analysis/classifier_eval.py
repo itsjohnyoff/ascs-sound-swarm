@@ -33,6 +33,7 @@ class LabeledEvent:
     label: str
     aligned: dict[str, np.ndarray]
     fs: int
+    kind: str = "hit"  # hit | miss (truth with no detection) | false_alarm (detection with no truth)
 
 
 @dataclass
@@ -44,7 +45,9 @@ class BackendMetrics:
     macro_f1: float
     median_ms: float
     p90_ms: float
-    n_events: int
+    n_events: int  # matched events scored in the confusion matrix
+    n_missed: int = 0  # truth events with no detection (counted as false negatives)
+    n_false_alarms: int = 0  # detections matching no truth event
 
 
 def normalize_label(raw: str) -> str:
@@ -78,6 +81,21 @@ def _resample_to_target(samples: np.ndarray, fs: int, valid_mask: np.ndarray | N
     return resample_poly(x, TARGET_FS // g, fs // g).astype(np.float64)
 
 
+def match_one_to_one(truth_t: Sequence[float], det_t: Sequence[float], window_s: float) -> list[tuple[int, int]]:
+    """Greedy nearest-in-time (truth_idx, det_idx) pairs, each truth and detection used at most once."""
+    pairs = sorted((abs(t - d), i, j) for i, t in enumerate(truth_t) for j, d in enumerate(det_t)
+                   if abs(t - d) <= window_s)
+    used_t: set[int] = set()
+    used_d: set[int] = set()
+    out = []
+    for _, i, j in pairs:
+        if i not in used_t and j not in used_d:
+            used_t.add(i)
+            used_d.add(j)
+            out.append((i, j))
+    return out
+
+
 def _extract_simulator_events(session) -> list[LabeledEvent]:
     truth = session.meta["truth"]
     targets = [e for e in truth["events"] if e.get("kind") != "chirp"]
@@ -93,16 +111,21 @@ def _extract_simulator_events(session) -> list[LabeledEvent]:
     if not detections or ref is None or ref not in truth.get("phones", {}):
         return []
 
-    out: list[LabeledEvent] = []
+    dets, det_t = [], []
     for det in detections:
         local_idx = engine.to_local(ref, det.t0)
-        if local_idx is None:
-            continue
-        t_true = true_time(truth["phones"][ref], local_idx)
-        nearest = min(targets, key=lambda e: abs(e["t_s"] - t_true))
-        if abs(nearest["t_s"] - t_true) > MATCH_WINDOW_S:
-            continue
-        out.append(LabeledEvent(session.path.name, normalize_label(nearest["kind"]), det.aligned, TARGET_FS))
+        if local_idx is not None:
+            dets.append(det)
+            det_t.append(true_time(truth["phones"][ref], local_idx))
+    name = session.path.name
+    matches = match_one_to_one([e["t_s"] for e in targets], det_t, MATCH_WINDOW_S)
+    hit_t = {i for i, _ in matches}
+    hit_d = {j for _, j in matches}
+    out = [LabeledEvent(name, normalize_label(targets[i]["kind"]), dets[j].aligned, TARGET_FS) for i, j in matches]
+    out += [LabeledEvent(name, normalize_label(e["kind"]), {}, TARGET_FS, "miss")
+            for i, e in enumerate(targets) if i not in hit_t]
+    out += [LabeledEvent(name, "other", d.aligned, TARGET_FS, "false_alarm")
+            for j, d in enumerate(dets) if j not in hit_d]
     return out
 
 
@@ -195,8 +218,17 @@ def evaluate_backend(
     idx_of = {c: i for i, c in enumerate(CLASSES)}
     confusion = [[0] * len(CLASSES) for _ in CLASSES]
     times_ms: list[float] = []
+    missed = [0] * len(CLASSES)
+    n_hits = n_false = 0
 
     for ev in events:
+        if ev.kind == "miss":
+            missed[idx_of[ev.label]] += 1
+            continue
+        if ev.kind == "false_alarm":
+            n_false += 1
+            continue
+        n_hits += 1
         t0 = time.perf_counter()
         res = classifier.classify_swarm(ev.aligned, fs=ev.fs)
         times_ms.append((time.perf_counter() - t0) * 1000.0)
@@ -207,11 +239,11 @@ def evaluate_backend(
     for i, cls in enumerate(CLASSES):
         tp = confusion[i][i]
         fp = sum(confusion[r][i] for r in range(len(CLASSES)) if r != i)
-        fn = sum(confusion[i][c] for c in range(len(CLASSES)) if c != i)
+        fn = sum(confusion[i][c] for c in range(len(CLASSES)) if c != i) + missed[i]
         denom = 2 * tp + fp + fn
         f1 = (2 * tp / denom) if denom > 0 else 0.0
         per_class_f1[cls] = round(f1, 4)
-        if sum(confusion[i]) > 0:
+        if sum(confusion[i]) + missed[i] + fp > 0:  # has support or was predicted
             present_f1.append(f1)
 
     macro_f1 = round(float(np.mean(present_f1)), 4) if present_f1 else 0.0
@@ -226,7 +258,9 @@ def evaluate_backend(
         macro_f1=macro_f1,
         median_ms=median_ms,
         p90_ms=p90_ms,
-        n_events=len(events),
+        n_events=n_hits,
+        n_missed=sum(missed),
+        n_false_alarms=n_false,
     )
 
 
@@ -265,14 +299,14 @@ def _recommendation(heuristic: BackendMetrics, trained: BackendMetrics) -> str:
 
 def format_eval_report(heuristic: BackendMetrics, trained: BackendMetrics) -> str:
     lines = [
-        "| backend | impl | events | drone F1 | clap F1 | other F1 | macro F1 | median ms/event | p90 ms/event |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| backend | impl | events | drone F1 | clap F1 | other F1 | macro F1 | missed | false alarms | median ms/event | p90 ms/event |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for m in (heuristic, trained):
         lines.append(
             f"| {m.name} | {m.backend_name} | {m.n_events} "
             f"| {m.per_class_f1['drone']:.4f} | {m.per_class_f1['clap']:.4f} | {m.per_class_f1['other']:.4f} "
-            f"| {m.macro_f1:.4f} | {m.median_ms:.3f} | {m.p90_ms:.3f} |"
+            f"| {m.macro_f1:.4f} | {m.n_missed} | {m.n_false_alarms} | {m.median_ms:.3f} | {m.p90_ms:.3f} |"
         )
     lines.append("")
     lines.extend(_format_confusion(heuristic))

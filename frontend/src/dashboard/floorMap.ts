@@ -8,7 +8,7 @@ export interface MapModel {
   groundTruth: { x: number; y: number } | null;
   linkedEstimate: Detection | null;
 }
-type DragTarget = { id: string } | null; // only phones move: the speaker is fixed at the centre
+type DragTarget = { id: string; cx: number; cy: number; x0: number; y0: number; moved: boolean } | null; // only phones move: the speaker is fixed at the centre
 
 // Paper palette, matching style.css. The room is a white sheet on paper; cobalt marks only the live estimate.
 const INK = "#1b2328", MUTE = "#5e6a72", GRID = "#e8ecea", EDGE = "#1b2328", SHEET = "#ffffff";
@@ -42,7 +42,8 @@ export class FloorMap {
     canvas.addEventListener("pointerdown", (e) => this.down(e));
     canvas.addEventListener("pointermove", (e) => this.move(e));
     canvas.addEventListener("pointerup", (e) => this.up(e));
-    canvas.addEventListener("pointercancel", () => { this.drag = null; });
+    canvas.addEventListener("pointercancel", () => this.cancel());
+    canvas.style.touchAction = "none"; // otherwise the browser steals touch drags for scrolling
     new ResizeObserver(() => { this.dirty = true; }).observe(canvas);
     const loop = () => {
       if (this.dirty) {
@@ -67,7 +68,7 @@ export class FloorMap {
   private hit(x: number, y: number): DragTarget {
     const m = this.model; if (!m) return null;
     const tol = 14 / this.scale;
-    for (const p of m.phones) if (Math.hypot(x - p.x_m, y - p.y_m) < tol) return { id: p.phone_id };
+    for (const p of m.phones) if (Math.hypot(x - p.x_m, y - p.y_m) < tol) return { id: p.phone_id, cx: 0, cy: 0, x0: p.x_m, y0: p.y_m, moved: false };
     return null;
   }
 
@@ -75,10 +76,18 @@ export class FloorMap {
     const p = this.toRoom(e);
     if (this.judgeMode) return;
     this.drag = this.hit(p.x, p.y);
-    if (this.drag) this.canvas.setPointerCapture(e.pointerId);
+    if (this.drag) { this.drag.cx = e.clientX; this.drag.cy = e.clientY; this.canvas.setPointerCapture(e.pointerId); }
+  }
+  /** A cancelled gesture (scroll takeover, lost capture) puts the phone back where it was. */
+  private cancel() {
+    const d = this.drag; this.drag = null;
+    const ph = d?.moved ? this.model?.phones.find((q) => q.phone_id === d.id) : undefined;
+    if (d && ph) { ph.x_m = d.x0; ph.y_m = d.y0; this.dirty = true; }
   }
   private move(e: PointerEvent) {
     if (!this.drag || !this.model) return;
+    if (!this.drag.moved && Math.hypot(e.clientX - this.drag.cx, e.clientY - this.drag.cy) <= 3) return; // a click, not a drag
+    this.drag.moved = true;
     const p = this.toRoom(e);
     const x = Math.min(Math.max(p.x, 0), this.model.room.width_m);
     const y = Math.min(Math.max(p.y, 0), this.model.room.height_m);
@@ -94,6 +103,7 @@ export class FloorMap {
     }
     if (!this.drag) return;
     const d = this.drag; this.drag = null;
+    if (!d.moved) return; // plain click: keep the exact coordinates
     const p = this.toRoom(e);
     const x = Math.round(Math.min(Math.max(p.x, 0), this.model.room.width_m) * 100) / 100;
     const y = Math.round(Math.min(Math.max(p.y, 0), this.model.room.height_m) * 100) / 100;

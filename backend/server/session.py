@@ -256,6 +256,9 @@ class Session:
     def _clock_jump(self, phone_id: str) -> None:
         if self.calibration is not None:
             self.calibration.start_indices.pop(phone_id, None)
+        if phone_id in self.onset_detectors:  # the old refractory index would mute the restarted counter
+            self.onset_detectors[phone_id] = self.onset_detector_cls()
+            self.onsets[phone_id] = []
         self._invalidate_clock(phone_id, "clock_jump")
 
     def _replace_buffer(self, phone_id: str, sample_rate: int) -> PhoneRingBuffer:
