@@ -189,6 +189,8 @@ def test_clock_jump_during_solve_cannot_publish_stale_models():
                     release.set()
                 assert solve.result(timeout=5).status_code == 409
             assert not session.sync_engine.is_synced("nw")
+            assert not session.calibration_armed()  # the dead run no longer pauses detection
+            assert client.get("/api/session").json()["calibration_status"] != "armed"
 
 
 def test_trials_match_retained_detections_or_explicit_misses():

@@ -37,9 +37,10 @@ export async function audioOut(): Promise<AudioContext> {
 /** arm, 250 ms lead-in, play, 600 ms tail, solve. Serialized: overlapping runs return null. */
 export function runCalibration(mode: Mode): Promise<CalibrationResult | null> {
   return exclusive(async () => {
+    // Fail before arming: an armed run that is never solved pauses detection on the server.
+    const out = await audioOut();
     const armed = await api.arm(mode);
     await sleep(250);
-    const out = await audioOut();
     const fs = out.sampleRate;
     await playBuffer(out, mode === "lfm_dual" ? generateDualChirp(fs) : generateChirp(fs));
     await sleep(600);
