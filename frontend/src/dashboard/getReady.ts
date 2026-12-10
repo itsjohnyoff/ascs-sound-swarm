@@ -20,9 +20,11 @@ export const ORDER: StepId[] = ["phones", "level", "locate", "sync", "check"];
 
 export const freshSteps = (): Step[] => ORDER.map((id) => ({ id, label: LABELS[id], state: "todo", detail: "" }));
 
-type Verdict = { ok: boolean; detail: string };
+/** redo: on failure, Continue starts again from this earlier step. */
+type Verdict = { ok: boolean; detail: string; redo?: StepId };
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const live = (s: SessionState | null) => s?.phones.filter((p) => p.connected) ?? [];
+const synced = (p: { sync_state: string }) => p.sync_state === "synced" || p.sync_state === "drifting";
 
 export function judgePhones(s: SessionState | null): Verdict {
   const n = live(s).length;
@@ -61,7 +63,7 @@ export function judgeSync(r: CalibrationResult | null): Verdict {
 export function judgeCheck(errorM: number | null, phone: string): Verdict {
   if (errorM == null) return { ok: false, detail: `Didn't hear the clap. Clap once, loudly, right next to ${phone}, then press Continue.` };
   if (errorM < CHECK_PASS_M) return { ok: true, detail: `The clap landed ${errorM.toFixed(2)} m from ${phone}.` };
-  return { ok: false, detail: `The clap landed ${errorM.toFixed(2)} m from ${phone}. Locate the phones again, then press Continue.` };
+  return { ok: false, redo: "locate", detail: `The clap landed ${errorM.toFixed(2)} m from ${phone}. Press Continue to locate the phones again.` };
 }
 
 /** The side effects, so the flow can run against fakes in tests. */
@@ -77,7 +79,10 @@ export interface ReadyDeps {
 
 /** Run from `from` (the first unfinished step) and stop at the first problem. */
 export async function runGetReady(deps: ReadyDeps, steps: Step[], onUpdate: (s: Step[]) => void): Promise<Step[]> {
-  const start = Math.max(0, steps.findIndex((s) => s.state !== "done"));
+  let start = Math.max(0, steps.findIndex((s) => s.state !== "done"));
+  // Sync was done earlier, but a phone has lost its clock since (rejoined, screen off): sync again first.
+  const syncAt = ORDER.indexOf("sync");
+  if (start > syncAt && live(deps.session()).some((p) => !synced(p))) start = syncAt;
   let current = steps.map((s, i) => (i >= start ? { ...s, state: "todo" as StepState, detail: "" } : s));
   const set = (id: StepId, state: StepState, detail: string) => {
     current = current.map((s) => (s.id === id ? { ...s, state, detail } : s));
@@ -92,7 +97,14 @@ export async function runGetReady(deps: ReadyDeps, steps: Step[], onUpdate: (s: 
       v = { ok: false, detail: `${(e as Error).message} Press Continue to try again.` };
     }
     set(id, v.ok ? "done" : "failed", v.detail);
-    if (!v.ok) break;
+    if (!v.ok) {
+      if (v.redo) {
+        const from = ORDER.indexOf(v.redo), to = ORDER.indexOf(id);
+        current = current.map((s, i) => (i >= from && i < to ? { ...s, state: "todo" as StepState, detail: "" } : s));
+        onUpdate(current);
+      }
+      break;
+    }
   }
   return current;
 }

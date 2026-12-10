@@ -315,7 +315,7 @@ class EventLoop:
 
     def _collect_onsets(self, engine) -> None:
         s = self.session
-        armed = s.calibration is not None and s.calibration.result is None
+        armed = s.calibration_armed()
         for pid, pending in s.onsets.items():
             local, s.onsets[pid] = pending, []
             if armed or not engine.is_synced(pid) or pid not in s.buffers:
@@ -335,6 +335,8 @@ class EventLoop:
             self._epoch = s.clock_epoch
             self.grouper = EventGrouper(max_spread_s(s.room), self.min_phones)
             self._sustained = None
+        # A resized room changes how far apart one sound's arrivals can be.
+        self.grouper.max_spread_s = max_spread_s(s.room)
         engine = s.sync_engine
         self._collect_onsets(engine)
         synced = s.synced_phones()

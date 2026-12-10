@@ -79,6 +79,33 @@ describe("get ready", () => {
     expect(judgeCheck(0.8, "P1")).toMatchObject({ ok: false });
   });
 
+  it("a clap that lands far away sends Continue back to locating and syncing", async () => {
+    let err = 0.9;
+    const d = deps({ clapCheck: async (id) => { d.calls.push(`clap:${id}`); return err; } });
+    let steps = await runGetReady(d, freshSteps(), () => {});
+    expect(steps.map((s) => s.state)).toEqual(["done", "done", "todo", "todo", "failed"]);
+    expect(steps[4]!.detail).toBe("The clap landed 0.90 m from P1. Press Continue to locate the phones again.");
+
+    err = 0.1;
+    d.calls.length = 0;
+    steps = await runGetReady(d, steps, () => {});
+    expect(d.calls).toEqual(["locate", "sync", "clap:p1"]);
+    expect(steps.every((s) => s.state === "done")).toBe(true);
+  });
+
+  it("Continue at the clap check re-syncs first when a phone lost its clock", async () => {
+    let s = session(3);
+    s.phones[1]!.sync_state = "clock_jump";
+    const d = deps({ session: () => s, clapCheck: async () => null });
+    let steps = await runGetReady(d, freshSteps(), () => {});
+    expect(steps.at(-1)!.state).toBe("failed");
+
+    d.calls.length = 0;
+    steps = await runGetReady({ ...d, calibrate: async () => { d.calls.push("sync"); s = session(3); return synced(); } }, steps, () => {});
+    expect(d.calls).toEqual(["sync"]);
+    expect(steps.at(-1)!.state).toBe("failed"); // still no clap heard, but now with synced phones
+  });
+
   it("collinear phones fail the position step even if the fit worked", async () => {
     const steps = await runGetReady(deps({ session: () => session(3, "collinear") }), freshSteps(), () => {});
     expect(steps[2]).toMatchObject({ state: "failed" });

@@ -260,7 +260,8 @@ const showCalError = (e: Error) => say("calMsg", e.message, true);
 $("calBtn").addEventListener("click", () => { unlockAudio(); void calibrate("lfm_dual").catch(showCalError); });
 // Any click unlocks sound so the repeat chirp and trial chirps can play later without a gesture.
 document.addEventListener("pointerdown", () => unlockAudio());
-setInterval(() => { if ($<HTMLInputElement>("auto").checked && phase === "idle" && !isBusy() && session?.phones.some((p) => p.connected)) void calibrate("lfm_single").catch(showCalError); }, 30_000);
+// Not during Get ready: its clap check waits for a clap, and an armed calibration would swallow it.
+setInterval(() => { if ($<HTMLInputElement>("auto").checked && phase === "idle" && !readyRunning && !isBusy() && session?.phones.some((p) => p.connected)) void calibrate("lfm_single").catch(showCalError); }, 30_000);
 
 // ---- locate phones by sound -----------------------------------------------------------------------
 const phoneName = (id: string) => session?.phones.find((p) => p.phone_id === id)?.label || id;

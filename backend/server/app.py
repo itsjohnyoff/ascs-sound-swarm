@@ -194,7 +194,7 @@ def create_app(
         session: Session = request.app.state.session
         if not _inside(room, room.speaker_x_m, room.speaker_y_m):
             raise HTTPException(422, "Speaker coordinates must be inside the room")
-        if any(not _inside(room, p.x_m, p.y_m) for p in session.phones.values()):
+        if any(p.connected and not _inside(room, p.x_m, p.y_m) for p in session.phones.values()):
             raise HTTPException(422, "Phone coordinates must be inside the room")
         session.update_room(room)
         broadcast(session.snapshot())
@@ -224,6 +224,9 @@ def create_app(
         if phone.connected:
             raise HTTPException(409, "Disconnect the phone before removing it")
         del session.phones[phone_id]
+        # Forget it completely: a phone that rejoins under this ID places itself again.
+        session.positioned.discard(phone_id)
+        session.located.pop(phone_id, None)
         broadcast(session.snapshot())
 
     @app.post("/api/calibrate/arm")
@@ -450,7 +453,7 @@ def create_app(
         return {"checks": request.app.state.session.judge.known_points}
 
     @app.get("/api/detections/recent")
-    async def recent_detections(request: Request, limit: int = 5):
+    async def recent_detections(request: Request, limit: int = Query(default=5, ge=1, le=100)):
         detections = list(request.app.state.session.detections.values())[-limit:]
         return {"detections": [d.model_dump(mode="json") for d in reversed(detections)]}
 

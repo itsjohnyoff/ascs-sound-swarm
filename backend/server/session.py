@@ -116,6 +116,12 @@ class ArmedLocate:
 
 
 MOVED_WARN_M = 0.10
+# An armed calibration pauses detection until it is solved. A dual chirp is solved ~7 s after arming,
+# so a run still unsolved after this long was abandoned (sound blocked, tab closed, request failed).
+ARM_TIMEOUT_S = 30.0
+# Sync only depends on each phone's distance to the speaker. A layout turn that keeps it within this
+# (rounding to 1 mm moves it by at most 0.7 mm, about 2 us of flight time) keeps the phone's clock.
+TURN_KEEP_SYNC_M = 0.002
 LEVEL_WINDOW_S = 4.0
 LEVEL_MIN_SNR_DB = 28.0  # sync needs ~20 dB to pass its template check; keep a margin for a noisier room
 
@@ -183,6 +189,13 @@ class Session:
                 for pid in self.phones:
                     self._invalidate_clock(pid, "unsynced")
             self.room = room
+            # Offline phones are hidden on the dashboard, so they must never block a smaller room:
+            # pull them inside so they rejoin somewhere sensible (the API refuses live phones outside).
+            for pid, phone in list(self.phones.items()):
+                if not phone.connected:
+                    x, y = self._clamp(phone.x_m, phone.y_m)
+                    if (x, y) != (phone.x_m, phone.y_m):
+                        self.set_phone(pid, x_m=x, y_m=y)
             self.revision += 1
 
     def set_phone(self, phone_id: str, **fields) -> PhoneConfig:
@@ -299,11 +312,15 @@ class Session:
             if phone.sync_state in ("synced", "drifting") and self.sync_engine.is_synced(pid)
         }
 
+    def calibration_armed(self) -> bool:
+        """An armed run that is still waiting for its solve (abandoned runs expire)."""
+        run = self.calibration
+        return run is not None and run.result is None and time.time() - run.armed_at_s < ARM_TIMEOUT_S
+
     def snapshot(self) -> dict:
-        active_calibration = self.calibration is not None and self.calibration.result is None
         if self.solving:
             status = "calibrating"
-        elif active_calibration:
+        elif self.calibration_armed():
             status = "armed"
         else:
             status = "synced" if len(self.synced_phones()) >= 2 else "unsynced"
@@ -378,6 +395,8 @@ class Session:
             solve = getattr(engine, "add_chirp_observation", None) or engine.calibrate_from_buffers
             result = await asyncio.to_thread(solve, slices, phones, room, mode)
             if revision != self.revision:
+                if self.calibration is run:  # a dead run must not keep detection paused
+                    self.calibration = None
                 raise CalibrationConflict("Session changed during calibration. Arm a new run and try again.")
 
             self.sync_engine = engine
@@ -516,7 +535,12 @@ class Session:
             if mirror:
                 dx = -dx
             x, y = self._clamp(sx + dx * np.cos(a) - dy * np.sin(a), sy + dx * np.sin(a) + dy * np.cos(a))
-            self.set_phone(pid, x_m=round(float(x), 3), y_m=round(float(y), 3))
+            x, y = round(float(x), 3), round(float(y), 3)
+            if abs(float(np.hypot(x - sx, y - sy) - np.hypot(dx, dy))) <= TURN_KEEP_SYNC_M:
+                # Same distance to the speaker, same flight time: the clock fit still holds.
+                self.phones[pid] = phone.model_copy(update={"x_m": x, "y_m": y})
+            else:  # clamped against a wall: the flight time changed, so this phone needs a chirp
+                self.set_phone(pid, x_m=x, y_m=y)
             if pid in self.located:
                 self.located[pid] = (float(x), float(y))
         self.revision += 1
