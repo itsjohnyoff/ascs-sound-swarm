@@ -14,6 +14,7 @@ import asyncio
 import ctypes
 import json
 import math
+import socket
 import statistics
 import subprocess
 import sys
@@ -78,6 +79,21 @@ def listener_pid(port: int, fallback: int) -> int:
     return fallback
 
 
+def port_in_use(port: int) -> bool:
+    with socket.socket() as s:
+        s.settimeout(1.0)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def stop_server(server: subprocess.Popen, port: int) -> None:
+    """Terminate the launcher and, on Windows, the real listener it spawned."""
+    pid = listener_pid(port, server.pid)
+    server.terminate()
+    if pid != server.pid:
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+    server.wait(timeout=10)
+
+
 def rss_mb(pid: int) -> float | None:
     """Resident memory of another process without psutil."""
     if sys.platform == "win32":
@@ -116,6 +132,9 @@ async def run(args) -> int:
 
     from sim.virtual_phones import stream
 
+    if port_in_use(args.port):
+        print(f"FAIL: port {args.port} is already in use; a stale server would be tested instead")
+        return 1
     duration = args.minutes * 60.0
     events = soak_events(duration)
     chirps = [e for e in events if e.kind == "chirp"]
@@ -198,8 +217,7 @@ async def run(args) -> int:
             alive = server.poll() is None
             session = (await http.get("/api/session")).json() if alive else {"phones": []}
     finally:
-        server.terminate()
-        server.wait(timeout=10)
+        stop_server(server, args.port)
 
     matched = match_detections(detections, targets, t_origin, args.speed)
     return report(args, alive, session, calibrations, memory, matched, probes, stream_error)

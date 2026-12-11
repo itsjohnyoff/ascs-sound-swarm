@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
+import sklearn
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.metrics import classification_report, confusion_matrix, f1_score
 from sklearn.model_selection import GroupShuffleSplit
@@ -95,7 +96,7 @@ def train(args) -> dict:
 
     final = make_model(args.seed).fit(X, y)
     bundle = {"model": final, "features": list(MODEL_FEATURES), "classes": list(final.classes_),
-              "backend_name": "hgb", "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+              "backend_name": "hgb", "sklearn_version": sklearn.__version__, "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     sim = {"skipped": True} if args.skip_sim else judge_check(bundle)
 
     metrics = {
@@ -109,7 +110,8 @@ def train(args) -> dict:
         "split": {"method": "GroupShuffleSplit by source recording", "train": int(len(tr)), "test": int(len(te)),
                   "test_groups": len(set(groups[te]))},
         "held_out": held,
-        "sim_judge_scenarios": sim,
+        # same simulator the training data came from: in-distribution, not held-out
+        "in_distribution_sim_accuracy": sim,
     }
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -118,7 +120,7 @@ def train(args) -> dict:
     joblib.dump(bundle, out / "drone_classifier.joblib", compress=3)
     (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
     size_kb = (out / "drone_classifier.joblib").stat().st_size / 1024
-    log.info("held-out macro F1 %.3f %s | sim judge %s | model %.0f kB", held["macro_f1"], held["by_origin"],
+    log.info("held-out macro F1 %.3f %s | in-distribution sim judge %s | model %.0f kB", held["macro_f1"], held["by_origin"],
              sim, size_kb)
     return metrics
 

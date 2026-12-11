@@ -357,6 +357,10 @@ class AcousticLocalizer2D:
                     hm_norm = (hm_resampled - hm_min) / (hm_max - hm_min) if hm_max - hm_min > 1e-12 else np.zeros_like(hm_resampled)
                     heatmap = Heatmap2D(nx=hm_nx, ny=hm_ny, values=[round(float(v), 4) for v in hm_norm.ravel()])
 
+            # Unobservable layout (e.g. co-located phones): the regularizer below would mask it, so reject.
+            sv = np.linalg.svd(lsq.jac, compute_uv=False)
+            if sv[-1] <= 1e-6 * sv[0]:
+                return None
             # J has units s/m, so sqrt(trace((J^T J)^-1)) * residual_s yields positional uncertainty in meters
             jtj = lsq.jac.T @ lsq.jac + 1e-4 * np.eye(2)
             gdop = float(np.sqrt(np.trace(np.linalg.inv(jtj))))

@@ -254,3 +254,35 @@ def test_sustained_drone_keeps_sticky_label_on_fadeout_frame():
     assert all(d["sound_class"] == "drone" and d["is_drone"] is True for d in dets)
     # Trailing fade-out frames preserve the last confident drone position instead of jumping.
     assert (dets[-1]["x_m"], dets[-1]["y_m"]) == (dets[2]["x_m"], dets[2]["y_m"])
+
+
+def test_localization_is_dropped_when_a_non_reference_phone_moves_mid_analysis():
+    async def go():
+        rec = _rec([SimEvent(3.0, 3.0, 2.5, "clap")], 5.0)
+        session = Session()
+        sent = []
+        loop = EventLoop(session, sent.append)
+        swarm = Swarm(session, rec)
+        swarm.stream_until(0.5)
+        armed = session.arm("lfm_single")
+        swarm.stream_until(1.6)
+        await session.solve(armed.calibration_id, "lfm_single", window_s=3.0)
+        ref_id = session.sync_engine._v2_fitter.ref_phone_id
+        other = next(pid for pid in session.phones if pid != ref_id)
+        localize = session.localizer.localize
+
+        def moving_localize(*args, **kwargs):
+            session.set_phone(other, x_m=0.2, y_m=0.2)  # operator repositions it while the worker runs
+            return localize(*args, **kwargs)
+
+        session.localizer.localize = moving_localize
+        epoch = session.clock_epoch
+        t = 1.6
+        while t < 4.8:
+            t += 0.1
+            swarm.stream_until(t)
+            await loop.process_once()
+        assert session.clock_epoch == epoch  # only the revision changed
+        return [m for m in sent if m["type"] == "detection"]
+
+    assert asyncio.run(go()) == []

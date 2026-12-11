@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -15,6 +16,7 @@ from typing import Literal
 import anyio
 import segno
 from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import Path as Path_
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, FiniteFloat, ValidationError
@@ -55,6 +57,8 @@ class CalibrateSolve(CalibrateArm):
     window_s: float = Field(default=7.0, gt=0, le=BUFFER_DURATION_S)
 
 
+PHONE_ID_PATTERN = r"^[A-Za-z0-9_-]{1,32}$"
+PhoneIdPath = Path_(pattern=PHONE_ID_PATTERN)
 RECORDING_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}(?:\.npz)?$"
 
 
@@ -68,6 +72,7 @@ class NewTrial(BaseModel):
     gt_y_m: FiniteFloat
     expected_class: SoundClass
     event_id: str | None = None
+    update_seq: int | None = None  # the sustained update the operator selected
 
 
 class PhonePing(BaseModel):
@@ -100,6 +105,13 @@ class PhoneHint(BaseModel):
 class LayoutTurn(BaseModel):
     degrees: FiniteFloat = 0.0
     mirror: bool = False
+
+
+def _recording(session: Session) -> bool:
+    return session.recording is not None and session.recording.stopped_at_s is None
+
+
+GEOMETRY_LOCKED = "Stop the recording before changing geometry"
 
 
 def _inside(room: RoomConfig, x_m: float, y_m: float) -> bool:
@@ -196,6 +208,8 @@ def create_app(
             raise HTTPException(422, "Speaker coordinates must be inside the room")
         if any(p.connected and not _inside(room, p.x_m, p.y_m) for p in session.phones.values()):
             raise HTTPException(422, "Phone coordinates must be inside the room")
+        if room != session.room and _recording(session):  # recording/replay keep one geometry per file
+            raise HTTPException(409, GEOMETRY_LOCKED)
         session.update_room(room)
         broadcast(session.snapshot())
         for phone_id in phones:
@@ -203,10 +217,14 @@ def create_app(
         return session.room
 
     @app.put("/api/phones/{phone_id}")
-    async def put_phone(phone_id: str, position: Position, request: Request):
+    async def put_phone(position: Position, request: Request, phone_id: str = PhoneIdPath):
         session: Session = request.app.state.session
         if not _inside(session.room, position.x_m, position.y_m):
             raise HTTPException(422, "Phone coordinates must be inside the room")
+        current = session.phones.get(phone_id)
+        if (_recording(session) and current is not None
+                and (current.x_m, current.y_m) != (position.x_m, position.y_m)):
+            raise HTTPException(409, GEOMETRY_LOCKED)
         phone = session.set_phone(phone_id, **position.model_dump(exclude_none=True))
         session.positioned.add(phone_id)
         if phone_id in session.located:  # a hand correction becomes the reference for "moved" checks
@@ -216,7 +234,7 @@ def create_app(
         return phone
 
     @app.delete("/api/phones/{phone_id}", status_code=204)
-    async def delete_phone(phone_id: str, request: Request):
+    async def delete_phone(request: Request, phone_id: str = PhoneIdPath):
         session: Session = request.app.state.session
         phone = session.phones.get(phone_id)
         if phone is None:
@@ -310,6 +328,8 @@ def create_app(
     @app.post("/api/locate/arm")
     async def arm_locate(request: Request, body: LocateArm = LocateArm()):
         session: Session = request.app.state.session
+        if body.apply and _recording(session):
+            raise HTTPException(409, GEOMETRY_LOCKED)
         try:
             run = session.arm_locate(apply=body.apply)
         except CalibrationConflict as exc:
@@ -340,6 +360,8 @@ def create_app(
     @app.post("/api/layout/turn")
     async def turn_layout(body: LayoutTurn, request: Request):
         session: Session = request.app.state.session
+        if _recording(session):
+            raise HTTPException(409, GEOMETRY_LOCKED)
         session.turn_layout(body.degrees, body.mirror)
         broadcast(session.snapshot())
         for phone_id in phones:
@@ -420,6 +442,16 @@ def create_app(
         finally:
             recording.saving = False
 
+    def selected_detection(session: Session, body: NewTrial):
+        if body.event_id is None:
+            return None
+        event = session.detections.get(body.event_id)
+        if event is None:
+            raise HTTPException(404, "Detection is no longer available")
+        if body.update_seq is not None and body.update_seq != event.update_seq:
+            raise HTTPException(409, "Detection was updated; reselect it")
+        return event
+
     @app.get("/api/eval/trials")
     async def get_trials(request: Request):
         judge = request.app.state.session.judge
@@ -428,11 +460,7 @@ def create_app(
     @app.post("/api/eval/trials")
     async def post_trial(body: NewTrial, request: Request):
         session: Session = request.app.state.session
-        event = None
-        if body.event_id is not None:
-            event = session.detections.get(body.event_id)
-            if event is None:
-                raise HTTPException(404, "Detection is no longer available")
+        event = selected_detection(session, body)
         return session.judge.add_trial(
             body.label, body.gt_x_m, body.gt_y_m, body.expected_class, event, hull=session.phone_hull(),
         )
@@ -440,9 +468,7 @@ def create_app(
     @app.post("/api/eval/known-point")
     async def post_known_point(body: NewTrial, request: Request):
         session: Session = request.app.state.session
-        event = session.detections.get(body.event_id) if body.event_id is not None else None
-        if body.event_id is not None and event is None:
-            raise HTTPException(404, "Detection is no longer available")
+        event = selected_detection(session, body)
         return session.judge.add_trial(
             body.label, body.gt_x_m, body.gt_y_m, body.expected_class, event,
             hull=session.phone_hull(), known_point=True,
@@ -496,6 +522,9 @@ def create_app(
     @app.websocket("/ws/phone/{phone_id}")
     async def phone_socket(ws: WebSocket, phone_id: str):
         await ws.accept()
+        if not re.fullmatch(PHONE_ID_PATTERN, phone_id):  # ids reach the dashboard's HTML
+            await ws.close(code=1008, reason="Invalid phone ID")
+            return
         if phone_id in phones:
             await ws.close(code=1008, reason="Phone ID is already connected")
             return

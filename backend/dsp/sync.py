@@ -128,7 +128,8 @@ def _compute_chirp_envelope(
 
     hi = min(f_high, 0.48 * fs)
     sos = butter(4, [f_low, hi], btype="bandpass", fs=fs, output="sos")
-    x_filt = sosfiltfilt(sos, samples_f32.astype(np.float64))
+    # Gap samples may hold NaN/Inf; filtering would smear them into valid audio.
+    x_filt = sosfiltfilt(sos, np.nan_to_num(samples_f32.astype(np.float64), nan=0.0, posinf=0.0, neginf=0.0))
 
     corr = fftconvolve(x_filt, tpl[::-1], mode="valid")
     n_fast = next_fast_len(len(corr))
@@ -789,8 +790,9 @@ class SyncEngine:
                 continue
 
             n_local = np.linspace(lo_rel, hi_rel, n_out, dtype=np.float64)
+            # Cubic spline prefilter spans the whole buffer, so non-finite gap samples must be zeroed.
             aligned[pid] = map_coordinates(
-                slc.samples_f32.astype(np.float64),
+                np.nan_to_num(slc.samples_f32.astype(np.float64), nan=0.0, posinf=0.0, neginf=0.0),
                 [n_local],
                 order=3,
                 mode="nearest",

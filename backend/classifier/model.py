@@ -7,6 +7,7 @@ classified separately and fused, weighted by RMS (an SNR proxy).
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from pathlib import Path
 
@@ -43,12 +44,16 @@ def load_model(path: str | Path) -> dict | None:
         return None
     try:
         import joblib
+        import sklearn
 
         bundle = joblib.load(path)
         model, names = bundle["model"], tuple(bundle["features"])
-        vector(Features(*([0.0] * 13)), names)  # every saved feature name still exists
+        vector(Features(*([0.0] * len(dataclasses.fields(Features)))), names)  # every saved feature name still exists
         if set(model.classes_) - set(CLASSES):
             raise ValueError(f"unexpected classes {model.classes_}")
+        saved = bundle.get("sklearn_version")
+        if saved is not None and saved != sklearn.__version__:
+            log.warning("Classifier %s was trained with scikit-learn %s, running %s", path, saved, sklearn.__version__)
         return bundle
     except Exception as exc:  # noqa: BLE001 - a broken model file must never take down the server
         log.warning("Ignoring classifier model %s: %s", path, exc)

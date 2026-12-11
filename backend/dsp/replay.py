@@ -224,6 +224,8 @@ def load_recording_npz(path: str | Path) -> RecordedSession:
 
             if np.any(valid_bool) and not np.all(np.isfinite(pcm_f32[valid_bool])):
                 raise RecordingValidationError(f"'{pid}_pcm' contains NaN/Inf in valid samples")
+            # Gap contents are meaningless; zero them so downstream filters cannot spread NaN/Inf.
+            pcm_f32 = np.where(valid_bool, pcm_f32, np.float32(0.0))
 
             pm = phone_meta[pid]
             if "x_m" not in pm or "y_m" not in pm:

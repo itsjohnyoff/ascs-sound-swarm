@@ -133,9 +133,10 @@ let chirp: Float32Array | null = null;
 function connect() {
   const socket = (ws = new WebSocket(wsUrl(`/ws/phone/${encodeURIComponent(phoneId)}`)));
   ws.binaryType = "arraybuffer";
-  ws.onopen = () => { retry = 0; void hello().then(showPosition); show({ tone: "idle", title: "Waiting for sync", detail: "Connected. The laptop plays a chirp to sync the phones. Keep the room quiet." }); };
+  ws.onopen = () => { void hello().then(showPosition); show({ tone: "idle", title: "Waiting for sync", detail: "Connected. The laptop plays a chirp to sync the phones. Keep the room quiet." }); };
   ws.onmessage = (ev) => {
     if (typeof ev.data !== "string") return;
+    retry = 0; // only a socket the server actually talks to counts as healthy
     try {
       const m = JSON.parse(ev.data);
       if (m.type === "phone_status") { setSync(m as PhoneStatus); void showPosition(); }
@@ -144,11 +145,11 @@ function connect() {
       else if (m.type === "phone_hint") { const h = m as PhoneHint; show({ tone: h.tone, title: h.title, detail: h.detail }); }
     } catch { /* ignore */ }
   };
-  ws.onclose = () => {
+  ws.onclose = (ev) => {
     if (!joined || socket !== ws) return; // ignore sockets we already replaced
     show({ tone: "warn", title: "Connection lost", detail: "Reconnecting to the laptop. Stay on this page." });
     diag.reconnects++;
-    const delay = Math.min(8000, 500 * 2 ** retry++);
+    const delay = ev.code === 1008 ? Math.max(3000, Math.min(8000, 500 * 2 ** retry++)) : Math.min(8000, 500 * 2 ** retry++); // 1008: server refused us, don't hammer it
     pendingJump = true; // gap in the timeline while offline
     clearTimeout(retryTimer);
     retryTimer = setTimeout(connect, delay);
@@ -173,7 +174,11 @@ async function join() {
     node = new AudioWorkletNode(ctx, "pcm-worklet", { numberOfInputs: 1, numberOfOutputs: 0 });
     src.connect(node);
     if (ctx.state !== "running") await ctx.resume();
-    ctx.onstatechange = () => { if (ctx?.state === "running") pendingJump = true; };
+    ctx.onstatechange = () => {
+      if (ctx?.state !== "running") { keepAudioRunning(); return; }
+      pendingJump = true;
+      if (askedTap) { askedTap = false; show({ tone: "warn", title: "Needs re-sync", detail: "Audio is back. Wait for the next chirp." }); }
+    };
     node.port.onmessage = (ev) => {
       const { pcm, startSampleIndex, rms, clipping } = ev.data as { pcm: Int16Array; startSampleIndex: number; rms: number; clipping: boolean };
       const bar = $("vuBar");
@@ -249,6 +254,22 @@ async function comeBack() {
   if (current.state !== "running") { leave("The phone paused the microphone. Tap Join to connect again."); return; }
   if (!ws || ws.readyState >= WebSocket.CLOSING) { clearTimeout(retryTimer); retry = 0; connect(); }
   else show({ tone: "warn", title: "Needs re-sync", detail: "The screen was off, so timing was lost. Wait for the next chirp." });
+}
+
+/** iOS suspends/interrupts the context (call, Siri, lock): resume it, and ask for a tap if it stays down. */
+let resumeTimer: ReturnType<typeof setTimeout> | undefined;
+let askedTap = false;
+function keepAudioRunning() {
+  const c = ctx;
+  if (!joined || !c || c.state === "running" || c.state === "closed") return;
+  void c.resume().catch(() => {});
+  clearTimeout(resumeTimer); // one pending prompt (and one tap listener) at a time
+  resumeTimer = setTimeout(() => {
+    if (ctx !== c || !joined || c.state === "running" || askedTap) return;
+    askedTap = true;
+    show({ tone: "warn", title: "Tap to resume", detail: "Audio was interrupted. Tap the screen to start listening again." });
+    document.addEventListener("pointerdown", () => keepAudioRunning(), { once: true });
+  }, 2000);
 }
 
 document.addEventListener("visibilitychange", () => { if (document.hidden) pendingJump = true; else void comeBack(); });

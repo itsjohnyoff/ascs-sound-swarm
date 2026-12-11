@@ -42,10 +42,10 @@ export const api = {
   locateSolve: (locate_id: string) => call<LocateResult>("POST", "/api/locate/solve", { locate_id }),
   turnLayout: (degrees: number, mirror = false) => call<SessionState>("POST", "/api/layout/turn", { degrees, mirror }),
   trials: () => call<{ trials: Trial[]; summary: EvalSummary }>("GET", "/api/eval/trials"),
-  addTrial: (t: { label: string; gt_x_m: number; gt_y_m: number; expected_class: string; event_id: string | null }) =>
+  addTrial: (t: { label: string; gt_x_m: number; gt_y_m: number; expected_class: string; event_id: string | null; update_seq?: number }) =>
     call<Trial>("POST", "/api/eval/trials", t),
   // Contract v2 §6: stored separately from trials. Server endpoint may not exist yet.
-  addKnownPoint: (t: { label: string; gt_x_m: number; gt_y_m: number; expected_class: string; event_id: string | null }) =>
+  addKnownPoint: (t: { label: string; gt_x_m: number; gt_y_m: number; expected_class: string; event_id: string | null; update_seq?: number }) =>
     call<Trial>("POST", "/api/eval/known-point", t),
   clearTrials: () => call<void>("DELETE", "/api/eval/trials"),
   joinInfo: () => call<{ join_url: string; qr_svg: string }>("GET", "/api/join-info"),

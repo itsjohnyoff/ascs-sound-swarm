@@ -150,3 +150,30 @@ def test_venue_clip_with_calibration_chirp_is_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="calibration chirp"):
         _extract_venue_events(session)
+
+
+def test_match_one_to_one_dedupes_and_reports_unmatched() -> None:
+    from analysis.classifier_eval import match_one_to_one
+
+    # two detections near truth 0 (only the nearest may claim it); truth 1 missed; 5.0 is a false alarm
+    assert match_one_to_one([1.0, 3.0], [1.1, 0.95, 5.0], 0.5) == [(0, 1)]
+
+
+def test_eval_counts_misses_and_false_alarms() -> None:
+    from analysis.classifier_eval import LabeledEvent, evaluate_backend
+    from backend.classifier.model import SoundClassifier
+
+    sig = {"p1": np.zeros(4800)}
+    evs = [LabeledEvent("a", "clap", {}, 16000, "miss"), LabeledEvent("a", "other", sig, 16000, "false_alarm")]
+    m = evaluate_backend(evs, SoundClassifier(model_path=None), "h")
+    assert (m.n_events, m.n_missed, m.n_false_alarms) == (0, 1, 1)
+    assert m.per_class_f1["clap"] == 0.0 and m.macro_f1 == 0.0
+
+
+def test_zero_detections_count_every_target_as_missed(tmp_path: Path, monkeypatch) -> None:
+    import analysis.classifier_eval as ce
+
+    path = save_npz(judge_scenario(seed=0), tmp_path / "sim-judge.npz")
+    monkeypatch.setattr(ce, "find_events_offline", lambda *a, **k: [])
+    events = ce.extract_labeled_events([path])
+    assert events and all(e.kind == "miss" for e in events)

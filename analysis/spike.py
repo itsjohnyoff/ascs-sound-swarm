@@ -64,6 +64,8 @@ class SpikeReport:
         failures = []
         if not 2 <= len(self.phones) <= 4:
             failures.append(f"Capture needs 2–4 phones with audio, got {len(self.phones)}")
+        if self.taped_claps and self.taped_claps != len(self.claps):
+            failures.append(f"{len(self.claps)} transient events for {self.taped_claps} taped claps, cannot pair them")
         for pid, phone in sorted(self.phones.items()):
             if phone.chirps < 3 or phone.fit_chirps < 3:
                 failures.append(f"{pid}: only {phone.fit_chirps} chirps in the clock fit ({phone.chirps} detected), need 3")

@@ -1,7 +1,8 @@
 import { api, OFFLINE_MESSAGE, wsUrl } from "../shared/api";
+import { esc } from "../shared/html";
 import { isDebug } from "../shared/debug";
 import type { CalibrationResult, Detection, Phone, SessionState, Trial } from "../shared/types";
-import { isBusy, renderCalTable, runCalibration, runLevelCheck, unlockAudio } from "./calibration";
+import { audioReady, isBusy, renderCalTable, runCalibration, runLevelCheck, unlockAudio } from "./calibration";
 import { FloorMap } from "./floorMap";
 import { FpsMeter } from "./fps";
 import { healthRows, phonesToResync } from "./health";
@@ -17,7 +18,6 @@ import "./style.css";
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const num = (id: string) => parseFloat($<HTMLInputElement>(id).value);
 const LAYOUT_KEY = "ascs_layout_v1";
-const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
 let session: SessionState | null = null;
 let online = false;
@@ -138,7 +138,7 @@ function scheduleResync(ids: string[]) {
   if (!ids.length || readyRunning || phase !== "idle") return;
   clearTimeout(resyncTimer);
   resyncTimer = setTimeout(() => {
-    if (isBusy() || readyRunning || phase !== "idle" || Date.now() - lastResync < 10_000) return;
+    if (isBusy() || !audioReady() || readyRunning || phase !== "idle" || Date.now() - lastResync < 10_000) return;
     lastResync = Date.now();
     const names = ids.map(phoneName).join(", ");
     say("resyncMsg", `${names} rejoined. Re-syncing…`);
@@ -261,7 +261,7 @@ $("calBtn").addEventListener("click", () => { unlockAudio(); void calibrate("lfm
 // Any click unlocks sound so the repeat chirp and trial chirps can play later without a gesture.
 document.addEventListener("pointerdown", () => unlockAudio());
 // Not during Get ready: its clap check waits for a clap, and an armed calibration would swallow it.
-setInterval(() => { if ($<HTMLInputElement>("auto").checked && phase === "idle" && !readyRunning && !isBusy() && session?.phones.some((p) => p.connected)) void calibrate("lfm_single").catch(showCalError); }, 30_000);
+setInterval(() => { if ($<HTMLInputElement>("auto").checked && phase === "idle" && !readyRunning && !isBusy() && audioReady() && session?.phones.some((p) => p.connected)) void calibrate("lfm_single").catch(showCalError); }, 30_000);
 
 // ---- locate phones by sound -----------------------------------------------------------------------
 const phoneName = (id: string) => session?.phones.find((p) => p.phone_id === id)?.label || id;
@@ -338,7 +338,11 @@ renderSteps();
 $("roomBtn").addEventListener("click", () => void guard("layoutMsg", () => api.putRoom(centred({
   width_m: num("rw"), height_m: num("rh"), temperature_c: num("rt"), speaker_x_m: 0, speaker_y_m: 0,
 }))));
-map.onMovePhone = (id, x, y) => { const p = session?.phones.find((q) => q.phone_id === id); void guard("layoutMsg", () => api.putPhone(id, { label: p?.label, x_m: x, y_m: y })); };
+map.onMovePhone = (id, x, y) => {
+  const p = session?.phones.find((q) => q.phone_id === id);
+  void guard("layoutMsg", () => api.putPhone(id, { label: p?.label, x_m: x, y_m: y })
+    .catch(async (e) => { applySession(await api.session()); throw e; }));
+};
 $("heat").addEventListener("change", refresh); $("hyp").addEventListener("change", refresh); $("dist").addEventListener("change", refresh);
 $("clearPinsBtn").addEventListener("click", clearPins);
 
@@ -360,9 +364,12 @@ $("restoreLayout").addEventListener("click", () => void guard("layoutMsg", async
 
 $("qrBtn").addEventListener("click", () => void guard("layoutMsg", async () => {
   const j = await api.joinInfo();
-  $("qrBody").innerHTML = j.qr_svg;
+  const img = document.createElement("img");
+  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(j.qr_svg)}`;
+  img.alt = "";
+  $("qrBody").replaceChildren(img);
   const link = $<HTMLAnchorElement>("qrUrl");
-  link.href = j.join_url;
+  link.href = /^https?:\/\//.test(j.join_url) ? j.join_url : "#";
   link.textContent = j.join_url;
   $<HTMLDialogElement>("qr").showModal();
 }));
@@ -468,7 +475,7 @@ const typed = () => {
 $("gx").addEventListener("input", typed); $("gy").addEventListener("input", typed);
 
 const fmtTime = (t: number) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-const chip = (c: string) => `<span class="chip ${c}">${c === "drone" ? "Drone" : c === "clap" ? "Clap" : "Other"}</span>`;
+const chip = (c: string) => `<span class="chip ${esc(c)}">${c === "drone" ? "Drone" : c === "clap" ? "Clap" : "Other"}</span>`;
 
 function renderTrialPanel() {
   $("prompt").textContent = trialPrompt(phase, truth, trials.length + 1);
@@ -515,7 +522,7 @@ async function startTrial() {
 
 function body(ev: Detection | null) {
   if (!truth) throw new Error("Set the true position first.");
-  return { label: `Position ${trials.length + 1}`, gt_x_m: truth.x, gt_y_m: truth.y, expected_class: $<HTMLSelectElement>("gc").value, event_id: ev?.event_id ?? null };
+  return { label: `Position ${trials.length + 1}`, gt_x_m: truth.x, gt_y_m: truth.y, expected_class: $<HTMLSelectElement>("gc").value, event_id: ev?.event_id ?? null, update_seq: ev?.update_seq };
 }
 
 async function logTrial(ev: Detection | null) {

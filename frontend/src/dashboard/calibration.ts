@@ -7,6 +7,8 @@ let ctx: AudioContext | null = null;
 let busy = false;
 
 export const isBusy = () => busy;
+/** False until a click has unlocked sound: a timer must not start a chirp that can never play. */
+export const audioReady = () => ctx?.state === "running";
 
 /** Create/resume the output AudioContext. Must run synchronously inside a user gesture (Safari/iOS). */
 export function unlockAudio(): void {
@@ -29,7 +31,8 @@ export async function exclusive<T>(fn: () => Promise<T>): Promise<T | null> {
 /** The running output context, or an error the user can act on. */
 export async function audioOut(): Promise<AudioContext> {
   unlockAudio();
-  if (ctx!.state !== "running") await ctx!.resume();
+  // Outside a user gesture resume() can stay pending forever, so bound the wait.
+  if (ctx!.state !== "running") await Promise.race([ctx!.resume(), sleep(10_000)]);
   if (ctx!.state !== "running") throw new Error("Browser blocked sound. Click the page once and try again.");
   return ctx!;
 }
