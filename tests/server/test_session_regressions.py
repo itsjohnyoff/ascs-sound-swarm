@@ -223,3 +223,13 @@ def test_valid_phone_ids_still_connect():
                 ws.send_json({"type": "phone_ping", "t": 1.0})
                 assert ws.receive_json()["type"] == "phone_pong"
         assert client.put("/api/phones/phone-a1b2", json={"x_m": 1.0, "y_m": 1.0}).status_code == 200
+
+
+def test_layout_turn_and_applying_locate_are_refused_while_recording(tmp_path):
+    session = Session()
+    with TestClient(create_app(lambda: session, recordings_dir=tmp_path)) as client:
+        assert client.put("/api/phones/a", json={"x_m": 1.0, "y_m": 1.0}).status_code == 200
+        assert client.post("/api/record/start").status_code == 200
+        assert client.post("/api/layout/turn", json={"degrees": 15}).status_code == 409
+        assert client.post("/api/locate/arm", json={"apply": True}).status_code == 409
+        assert session.phones["a"].x_m == 1.0

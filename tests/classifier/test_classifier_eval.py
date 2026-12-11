@@ -168,3 +168,12 @@ def test_eval_counts_misses_and_false_alarms() -> None:
     m = evaluate_backend(evs, SoundClassifier(model_path=None), "h")
     assert (m.n_events, m.n_missed, m.n_false_alarms) == (0, 1, 1)
     assert m.per_class_f1["clap"] == 0.0 and m.macro_f1 == 0.0
+
+
+def test_zero_detections_count_every_target_as_missed(tmp_path: Path, monkeypatch) -> None:
+    import analysis.classifier_eval as ce
+
+    path = save_npz(judge_scenario(seed=0), tmp_path / "sim-judge.npz")
+    monkeypatch.setattr(ce, "find_events_offline", lambda *a, **k: [])
+    events = ce.extract_labeled_events([path])
+    assert events and all(e.kind == "miss" for e in events)

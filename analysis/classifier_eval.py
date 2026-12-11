@@ -108,8 +108,8 @@ def _extract_simulator_events(session) -> list[LabeledEvent]:
         session.slices, session.phones, session.room, engine=engine, min_phones=2
     )
     ref = engine.ref_phone_id
-    if not detections or ref is None or ref not in truth.get("phones", {}):
-        return []
+    if ref is None or ref not in truth.get("phones", {}):
+        detections = []  # nothing can be placed on the truth timeline: every target counts as a miss
 
     dets, det_t = [], []
     for det in detections:

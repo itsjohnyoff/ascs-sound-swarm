@@ -174,7 +174,11 @@ async function join() {
     node = new AudioWorkletNode(ctx, "pcm-worklet", { numberOfInputs: 1, numberOfOutputs: 0 });
     src.connect(node);
     if (ctx.state !== "running") await ctx.resume();
-    ctx.onstatechange = () => { if (ctx?.state === "running") pendingJump = true; else keepAudioRunning(); };
+    ctx.onstatechange = () => {
+      if (ctx?.state !== "running") { keepAudioRunning(); return; }
+      pendingJump = true;
+      if (askedTap) { askedTap = false; show({ tone: "warn", title: "Needs re-sync", detail: "Audio is back. Wait for the next chirp." }); }
+    };
     node.port.onmessage = (ev) => {
       const { pcm, startSampleIndex, rms, clipping } = ev.data as { pcm: Int16Array; startSampleIndex: number; rms: number; clipping: boolean };
       const bar = $("vuBar");
@@ -253,16 +257,20 @@ async function comeBack() {
 }
 
 /** iOS suspends/interrupts the context (call, Siri, lock): resume it, and ask for a tap if it stays down. */
+let resumeTimer: ReturnType<typeof setTimeout> | undefined;
+let askedTap = false;
 function keepAudioRunning() {
   const c = ctx;
   if (!joined || !c || c.state === "running" || c.state === "closed") return;
   void c.resume().catch(() => {});
-  setTimeout(() => {
-    if (ctx !== c || !joined || c.state === "running") return;
+  clearTimeout(resumeTimer); // one pending prompt (and one tap listener) at a time
+  resumeTimer = setTimeout(() => {
+    if (ctx !== c || !joined || c.state === "running" || askedTap) return;
+    askedTap = true;
     show({ tone: "warn", title: "Tap to resume", detail: "Audio was interrupted. Tap the screen to start listening again." });
     document.addEventListener("pointerdown", () => keepAudioRunning(), { once: true });
   }, 2000);
 }
 
-document.addEventListener("visibilitychange", () => { if (document.hidden) pendingJump = true; else { keepAudioRunning(); void comeBack(); } });
+document.addEventListener("visibilitychange", () => { if (document.hidden) pendingJump = true; else void comeBack(); });
 $("join").addEventListener("click", () => void join());

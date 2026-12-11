@@ -328,6 +328,8 @@ def create_app(
     @app.post("/api/locate/arm")
     async def arm_locate(request: Request, body: LocateArm = LocateArm()):
         session: Session = request.app.state.session
+        if body.apply and _recording(session):
+            raise HTTPException(409, GEOMETRY_LOCKED)
         try:
             run = session.arm_locate(apply=body.apply)
         except CalibrationConflict as exc:
@@ -358,6 +360,8 @@ def create_app(
     @app.post("/api/layout/turn")
     async def turn_layout(body: LayoutTurn, request: Request):
         session: Session = request.app.state.session
+        if _recording(session):
+            raise HTTPException(409, GEOMETRY_LOCKED)
         session.turn_layout(body.degrees, body.mirror)
         broadcast(session.snapshot())
         for phone_id in phones:

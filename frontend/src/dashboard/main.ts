@@ -138,7 +138,7 @@ function scheduleResync(ids: string[]) {
   if (!ids.length || readyRunning || phase !== "idle") return;
   clearTimeout(resyncTimer);
   resyncTimer = setTimeout(() => {
-    if (isBusy() || readyRunning || phase !== "idle" || Date.now() - lastResync < 10_000) return;
+    if (isBusy() || !audioReady() || readyRunning || phase !== "idle" || Date.now() - lastResync < 10_000) return;
     lastResync = Date.now();
     const names = ids.map(phoneName).join(", ");
     say("resyncMsg", `${names} rejoined. Re-syncing…`);
@@ -338,7 +338,11 @@ renderSteps();
 $("roomBtn").addEventListener("click", () => void guard("layoutMsg", () => api.putRoom(centred({
   width_m: num("rw"), height_m: num("rh"), temperature_c: num("rt"), speaker_x_m: 0, speaker_y_m: 0,
 }))));
-map.onMovePhone = (id, x, y) => { const p = session?.phones.find((q) => q.phone_id === id); void guard("layoutMsg", () => api.putPhone(id, { label: p?.label, x_m: x, y_m: y })); };
+map.onMovePhone = (id, x, y) => {
+  const p = session?.phones.find((q) => q.phone_id === id);
+  void guard("layoutMsg", () => api.putPhone(id, { label: p?.label, x_m: x, y_m: y })
+    .catch(async (e) => { applySession(await api.session()); throw e; }));
+};
 $("heat").addEventListener("change", refresh); $("hyp").addEventListener("change", refresh); $("dist").addEventListener("change", refresh);
 $("clearPinsBtn").addEventListener("click", clearPins);
 
@@ -360,9 +364,12 @@ $("restoreLayout").addEventListener("click", () => void guard("layoutMsg", async
 
 $("qrBtn").addEventListener("click", () => void guard("layoutMsg", async () => {
   const j = await api.joinInfo();
-  $("qrBody").innerHTML = j.qr_svg;
+  const img = document.createElement("img");
+  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(j.qr_svg)}`;
+  img.alt = "";
+  $("qrBody").replaceChildren(img);
   const link = $<HTMLAnchorElement>("qrUrl");
-  link.href = j.join_url;
+  link.href = /^https?:\/\//.test(j.join_url) ? j.join_url : "#";
   link.textContent = j.join_url;
   $<HTMLDialogElement>("qr").showModal();
 }));
